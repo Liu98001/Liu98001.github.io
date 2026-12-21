@@ -1037,12 +1037,26 @@ function drawTextParts(dt, t) {
 }
 /* 祝福烟花：火箭升空 → 彩虹爆裂 → 真实烟花视频 + 浮现祝福语，约 30 秒 */
 let fxCtx = null, fxNoise = null;
+/* 全页共用一个 AudioContext：iOS Safari / 微信 WKWebView 对多个 AudioContext 支持很差，
+   两个 context 的时钟不同步会让音乐和烟花声"不协调"，其中一个被挂起就表现为"失效"。
+   统一成一个 context，并在用户手势里同步 resume，是移动端唯一稳妥的做法。 */
+let SHARED_AC = null;
+function getAudioContext() {
+  const Ctor = window.AudioContext || window.webkitAudioContext;
+  if (!Ctor) return null;
+  if (!SHARED_AC) SHARED_AC = new Ctor();
+  return SHARED_AC;
+}
+/* 必须在用户手势的同步调用栈里调用才能解除移动端自动播放限制 */
+function unlockAudio() {
+  const ac = getAudioContext();
+  if (ac && ac.state === 'suspended') { try { ac.resume(); } catch (e) {} }
+  return ac;
+}
 function ensureFx() {
-  const AC = window.AudioContext || window.webkitAudioContext;
-  if (!AC) return null;
-  if (!fxCtx) fxCtx = new AC();
-  if (fxCtx.state === 'suspended') fxCtx.resume();
-  return fxCtx;
+  const ac = getAudioContext();
+  fxCtx = ac;
+  return ac;
 }
 function fxNoiseBuf(ac) {
   if (fxNoise) return fxNoise;
@@ -1053,7 +1067,8 @@ function fxNoiseBuf(ac) {
 }
 /* 升空：咻—— */
 function playWhoosh() {
-  const ac = ensureFx(); if (!ac) return;
+  const ac = getAudioContext(); if (!ac) return;
+  if (ac.state === 'suspended') { try { ac.resume(); } catch (e) {} }
   const t = ac.currentTime, src = ac.createBufferSource(); src.buffer = fxNoiseBuf(ac);
   const bp = ac.createBiquadFilter(); bp.type = 'bandpass'; bp.Q.value = 1.6;
   bp.frequency.setValueAtTime(520, t); bp.frequency.exponentialRampToValueAtTime(2800, t + 0.26);
@@ -1088,7 +1103,8 @@ function loadBangs() {
   });
 }
 function playBang() {
-  const ac = ensureFx(); if (!ac) return;
+  const ac = getAudioContext(); if (!ac) return;
+  if (ac.state === 'suspended') { try { ac.resume(); } catch (e) {} }
   if (!bangBufs) loadBangs();
   const list = bangBufs ? bangBufs.filter(Boolean) : [];
   if (list.length) {
@@ -1103,7 +1119,8 @@ function playBang() {
 }
 /* 合成降级：低频砰 + 噪声爆裂 + 噼啪尾音 */
 function synthBang() {
-  const ac = ensureFx(); if (!ac) return;
+  const ac = getAudioContext(); if (!ac) return;
+  if (ac.state === 'suspended') { try { ac.resume(); } catch (e) {} }
   const t = ac.currentTime;
   const o = ac.createOscillator(); o.type = 'sine';
   o.frequency.setValueAtTime(120, t); o.frequency.exponentialRampToValueAtTime(38, t + 0.3);
@@ -1647,9 +1664,13 @@ function playAudioTrack() {
     audioEl.src = trackSrc(songIdx);
     loadedIdx = songIdx;
   }
-  initAnalyser(); resumeAudio();
+  resumeAudio();
+  // 原生播放：系统负责把声音路由到当前输出设备（手机扬声器 / 流转后的车机音响）
   try { audioEl.currentTime = 0; } catch (e) {}
-  const pr = audioEl.play(); if (pr && pr.catch) pr.catch(() => {});
+  const pr = audioEl.play();
+  // play() 成功后才接旁路频谱：此时音频已有数据，captureStream 能拿到音轨
+  if (pr && pr.then) pr.then(() => wireAnalyserWhenReady()).catch(() => {});
+  else wireAnalyserWhenReady();
   toast = { text: '♪ ' + trackName(songIdx), life: 2.2, max: 2.2 };
   updateUI();
 }
@@ -1663,25 +1684,49 @@ function stopAudio() { if (audioEl) { try { audioEl.pause(); } catch (e) {} } }
    AU.beat 节拍脉冲（低频突增触发）                                */
 const AU = { bass: 0, mid: 0, treb: 0, level: 0, energy: 0, beat: 0, lastBeat: -9, ok: false, live: false,
              avg: { bass: 0, mid: 0, treb: 0 }, pkR: 0.05, pkOn: 0.01, prevB: 0 };
-let actx = null, analyser = null, freqData = null, timeData = null, mediaSrc = null;
-function initAnalyser() {
-  if (analyser || !audioEl) return;
+let actx = null, analyser = null, freqData = null, timeData = null, mediaSrc = null, auCaptureStream = null;
+/* 关键修复：绝不用 createMediaElementSource(audioEl) 劫持音乐。
+   那样会把音乐从原生通道拽进 Web Audio 图，流转到车机/切音频输出设备时，
+   这条图会被系统挂起或仍指向旧设备 → 表现为"音乐失效/不同步"。
+   改为：音乐始终走原生 <audio>（系统自动把声音路由到车机），
+   频谱用 captureStream() 旁路取流喂给 analyser，只分析、不接 destination。 */
+function ensureAnalyser() {
+  if (analyser) return true;
   const AC = window.AudioContext || window.webkitAudioContext;
-  if (!AC || !audioEl) return;
+  if (!AC || !audioEl) return false;
   try {
-    actx = new AC();
-    mediaSrc = actx.createMediaElementSource(audioEl);
+    actx = getAudioContext();
     analyser = actx.createAnalyser();
     analyser.fftSize = 1024;
     analyser.smoothingTimeConstant = 0.72;
-    mediaSrc.connect(analyser);
-    analyser.connect(actx.destination);
     freqData = new Uint8Array(analyser.frequencyBinCount);
     timeData = new Uint8Array(analyser.fftSize);
-    AU.ok = true;
-  } catch (e) { analyser = null; AU.ok = false; }
+    return true;
+  } catch (e) { analyser = null; return false; }
 }
-function resumeAudio() { if (actx && actx.state === 'suspended') { try { actx.resume(); } catch (e) {} } }
+/* 每次播放/切歌都重新接旁路流：pause()→换src 会让旧 captureStream 轨道失效，
+   导致第二首歌频谱永久归零（特效不再随音乐变化）。必须在 play() 成功后再接，
+   否则音频还没数据、拿不到音轨。 */
+function wireAnalyserWhenReady() {
+  if (!audioEl || !audioEl.captureStream || !ensureAnalyser()) return;
+  const doWire = () => {
+    try {
+      if (mediaSrc) { try { mediaSrc.disconnect(); } catch (e) {} mediaSrc = null; }
+      auCaptureStream = audioEl.captureStream();
+      const tracks = auCaptureStream.getAudioTracks ? auCaptureStream.getAudioTracks() : [];
+      if (!tracks.length) return;   // 还没数据，等 loadeddata 兜底再试
+      mediaSrc = actx.createMediaStreamSource(auCaptureStream);
+      mediaSrc.connect(analyser);   // 只连 analyser，不连 destination：不劫持音乐输出
+      AU.ok = true;
+    } catch (e) {}
+  };
+  if (audioEl.readyState >= 2) { doWire(); return; }
+  let done = false;
+  const onReady = () => { if (done) return; done = true; audioEl.removeEventListener('loadeddata', onReady); clearTimeout(tm); doWire(); };
+  audioEl.addEventListener('loadeddata', onReady);
+  var tm = setTimeout(onReady, 2500);   // 兜底：某些内核可能不派发 loadeddata
+}
+function resumeAudio() { unlockAudio(); }
 /* 频段：getByteFrequencyData 是 dB 刻度，密集音乐长期顶满；
    改为取「相对自身滑动均值的偏离」，均值处≈0.45，高出 15%≈1.0，低于均值则回落 */
 function bandDev(raw, key, dt) {
@@ -1783,7 +1828,7 @@ function updateUI() {
 }
 bTheme.addEventListener('click', () => nextTheme(1));
 bAuto.addEventListener('click', () => { autoOn = !autoOn; lastSwitch = clock; updateUI(); });
-document.getElementById('bWish').addEventListener('click', () => { try { showWishFireworks(); } catch (e) {} });
+document.getElementById('bWish').addEventListener('click', () => { unlockAudio(); try { showWishFireworks(); } catch (e) {} });
 /* 🎵：点一次换一首（传奇 → 晴天 → 关闭）；长按重新选音频替换第一首 */
 let longPressed = false, lpTimer = null;
 function openPicker() {
@@ -1791,6 +1836,7 @@ function openPicker() {
   try { fMusic.click(); } catch (e) {}
 }
 bMusic.addEventListener('click', () => {
+  unlockAudio();
   if (longPressed) { longPressed = false; return; }
   if (!playing) { songIdx = 0; playAudioTrack(); return; }
   if (songIdx === 0) { songIdx = 1; playAudioTrack(); return; }
@@ -1800,6 +1846,12 @@ const lpStart = () => { longPressed = false; clearTimeout(lpTimer); lpTimer = se
 const lpEnd = () => { clearTimeout(lpTimer); };
 ['pointerdown', 'mousedown', 'touchstart'].forEach(n => bMusic.addEventListener(n, lpStart, { passive: true }));
 ['pointerup', 'pointerleave', 'pointercancel', 'mouseup', 'mouseleave', 'touchend', 'touchcancel'].forEach(n => bMusic.addEventListener(n, lpEnd));
+/* 移动端兜底：任何一次触摸/点击都尝试解锁音频；从后台切回也重新解锁。
+   iOS/微信在锁屏或切后台后会把 AudioContext 挂起，且 resume 必须发生在手势里。 */
+['pointerdown', 'touchstart', 'click'].forEach(function (n) {
+  document.addEventListener(n, function () { unlockAudio(); }, { passive: true });
+});
+document.addEventListener('visibilitychange', function () { if (!document.hidden) unlockAudio(); });
 
 /* ================= 主循环 ================= */
 let errCount = 0;
