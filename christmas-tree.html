@@ -1726,6 +1726,18 @@ let loadedIdx = -1;   // audioEl 当前实际装的是第几首（-1 = 未设置
 const fMusic = document.getElementById('fMusic');
 function trackSrc(i) { return i === 0 ? LEGEND_SRC : QT_SRC; }
 function trackName(i) { return i === 0 ? legendName : TRACKS[1].name; }
+/* 音乐同样改用 Blob URL：超长 data: 音频在部分 WebView（鸿蒙车机 / 微信）里能加载、
+   能切歌、进度也在走，但就是不出声——烟花音效与视频当初是同一个症状，改 Blob 后恢复正常。
+   这里只换 URL 形式，音频字节一个不改；转换失败则回退原 data: 地址。 */
+const trackBlob = {};
+function trackUrl(i) {
+  const raw = trackSrc(i);
+  if (!raw || raw.slice(0, 5) !== 'data:') return raw;   // 用户自选文件已是 blob:，直接用
+  if (trackBlob[i]) return trackBlob[i];
+  const u = b64ToBlobUrl(raw, 'audio/mpeg');
+  trackBlob[i] = u || raw;
+  return trackBlob[i];
+}
 function playAudioTrack() {
   playing = true;
   if (!audioEl) { audioEl = new Audio(); audioEl.loop = true; audioEl.volume = 0.95; }
@@ -1733,7 +1745,7 @@ function playAudioTrack() {
   // 只有一个 audioEl，从第二首切回第一首时必须重新设置 src，否则会继续播第二首
   if (loadedIdx !== songIdx) {
     try { audioEl.pause(); } catch (e) {}
-    audioEl.src = trackSrc(songIdx);
+    audioEl.src = trackUrl(songIdx);
     loadedIdx = songIdx;
   }
   resumeAudio();
