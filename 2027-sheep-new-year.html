@@ -25,6 +25,23 @@ canvas{position:fixed;left:0;top:0;width:100%;height:100%;display:block;touch-ac
   text-shadow:0 0 18px rgba(168,216,255,.85),0 0 42px rgba(205,180,255,.6)}
 #fb i{display:block;font-style:normal;margin-top:14px;font-size:5vw;color:#f7dcae;
   text-shadow:0 0 16px rgba(247,220,174,.7)}
+/* 全屏切换按钮：仅图标、无文字 */
+#fsBtn{position:fixed;z-index:9;top:calc(env(safe-area-inset-top,0px) + 14px);right:calc(env(safe-area-inset-right,0px) + 14px);
+  width:44px;height:44px;padding:0;margin:0;border-radius:50%;border:1px solid rgba(168,216,255,.30);
+  background:rgba(12,20,46,.38);color:#dcebff;cursor:pointer;outline:none;
+  display:flex;align-items:center;justify-content:center;opacity:.78;
+  -webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px);
+  box-shadow:0 2px 10px rgba(0,0,0,.28);
+  transition:opacity .25s,background .25s,border-color .25s,transform .15s;
+  -webkit-tap-highlight-color:transparent}
+#fsBtn::before{content:"";position:absolute;left:-10px;top:-10px;right:-10px;bottom:-10px}
+#fsBtn svg{width:22px;height:22px;display:block;pointer-events:none}
+#fsBtn .i2{display:none}
+#fsBtn.on .i1{display:none}
+#fsBtn.on .i2{display:block}
+#fsBtn:active{transform:scale(.92);opacity:1;background:rgba(30,52,110,.55)}
+@media (hover:hover){#fsBtn:hover{opacity:1;background:rgba(22,38,84,.6);border-color:rgba(200,228,255,.55)}}
+#fsBtn.off{display:none}
 noscript{display:block;position:fixed;z-index:9;left:0;right:0;bottom:8%;text-align:center;color:#cfe8ff;font-size:16px}
 </style>
 </head>
@@ -34,6 +51,10 @@ noscript{display:block;position:fixed;z-index:9;left:0;right:0;bottom:8%;text-al
 <canvas id="cvTx"></canvas>
 
 <button id="figBtn" aria-label="马"></button>
+<button id="fsBtn" class="off" type="button" aria-label="全屏">
+  <svg class="i1" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 9.2V5.6A1.6 1.6 0 0 1 5.6 4H9.2"/><path d="M14.8 4h3.6A1.6 1.6 0 0 1 20 5.6v3.6"/><path d="M20 14.8v3.6a1.6 1.6 0 0 1-1.6 1.6h-3.6"/><path d="M9.2 20H5.6A1.6 1.6 0 0 1 4 18.4v-3.6"/></svg>
+  <svg class="i2" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.2 4v3.6A1.6 1.6 0 0 1 7.6 9.2H4"/><path d="M14.8 4v3.6a1.6 1.6 0 0 0 1.6 1.6H20"/><path d="M20 14.8h-3.6a1.6 1.6 0 0 0-1.6 1.6V20"/><path d="M4 14.8h3.6a1.6 1.6 0 0 1 1.6 1.6V20"/></svg>
+</button>
 <div id="fb"><b>2027 新年快乐</b><i>羊年大吉</i></div>
 <noscript>2027 新年快乐 · 羊年大吉</noscript>
 
@@ -1360,6 +1381,41 @@ function spawnBless(txt,idx){
 }
 
 /* ============ 交互 ============ */
+/* 全屏切换：仅图标按钮，点一次进入、再点退出；不支持 Fullscreen API 时保持隐藏 */
+var fsEl=null;
+function fsOn(){ return !!(document.fullscreenElement||document.webkitFullscreenElement||document.msFullscreenElement); }
+function fsSync(){
+  if(!fsEl) return;
+  var on=fsOn();
+  fsEl.className=on?'on':'';
+  fsEl.setAttribute('aria-label',on?'退出全屏':'全屏');
+}
+function fsToggle(e){
+  if(e){ if(e.preventDefault) e.preventDefault(); if(e.stopPropagation) e.stopPropagation(); }
+  try{
+    if(fsOn()){
+      var xf=document.exitFullscreen||document.webkitExitFullscreen||document.msExitFullscreen;
+      if(xf){ var p1=xf.call(document); if(p1&&p1.catch) p1.catch(function(){}); }
+    }else{
+      var el=document.documentElement;
+      var rf=el.requestFullscreen||el.webkitRequestFullscreen||el.msRequestFullscreen;
+      if(rf){ var p2=rf.call(el,{navigationUI:'hide'}); if(p2&&p2.catch) p2.catch(function(){}); }
+    }
+  }catch(e3){}
+}
+function initFs(){
+  fsEl=document.getElementById('fsBtn');
+  if(!fsEl) return;
+  var el=document.documentElement;
+  if(!(el.requestFullscreen||el.webkitRequestFullscreen||el.msRequestFullscreen)){ fsEl.className='off'; return; }
+  fsEl.className='';
+  fsEl.addEventListener('click',fsToggle);
+  fsEl.addEventListener('pointerdown',function(e){ if(e.stopPropagation) e.stopPropagation(); });
+  document.addEventListener('fullscreenchange',fsSync);
+  document.addEventListener('webkitfullscreenchange',fsSync);
+  document.addEventListener('MSFullscreenChange',fsSync);
+  fsSync();
+}
 function onFig(e){
   if(e){ e.stopPropagation(); }
   if(!ready) return;
@@ -1368,6 +1424,7 @@ function onFig(e){
 }
 function onDocDown(e){
   if(!ready) return;
+  if(fsEl&&(e.target===fsEl||fsEl.contains(e.target))) return;
   if(figEl&&(e.target===figEl||figEl.contains(e.target))) return;
   if(state.phase==='idle') return;
   var x=e.clientX,y=e.clientY;
@@ -1776,6 +1833,7 @@ function init(){
   window.addEventListener('resize',onResize);
   window.addEventListener('orientationchange',function(){ setTimeout(onResize,260); });
   figEl.addEventListener('click',onFig);
+  initFs();
   document.addEventListener('pointerdown',onDocDown);
   requestAnimationFrame(frame);
 }
